@@ -24,7 +24,7 @@ import { isSignedIn, loadFailure, notConnected, signedInStatus, type SignedInSta
 import { longestVisibleMs, NOTIFY_CAP_MS, type Scheduler } from '../poll/scheduler'
 import { createPrSource, type FullLoad, type PrSource, type ThreadRead } from './load'
 import { watchedPrs, type PrNotifier, type PrThreads } from './notify'
-import { newestCreatedAt, releaseSets, reviewedOf, toReviewOf } from './release-sets'
+import { allActiveOf, newestCreatedAt, releaseSets, reviewedOf, toReviewOf } from './release-sets'
 import { createThreadCadence, threadSignature, type ThreadCadence } from './thread-cadence'
 
 export interface PrsServiceDeps {
@@ -66,6 +66,7 @@ interface OrgPrs {
   fullLoads: number
   mine: PrSummary[]
   review: PrSummary[]
+  all: PrSummary[]
   failure: AdoError | null
   loading: { kind: Kind; all: boolean; flight: Flight<PrSnapshot> } | null
   readAll: boolean
@@ -82,6 +83,7 @@ const FORBIDDEN_PAUSE_MS = 10 * 60_000
 const MAX_SETS = 50
 const MAX_TO_REVIEW = 100
 const MAX_REVIEWED = 50
+const MAX_ALL = 100
 
 export function createPrsService(deps: PrsServiceDeps): PrsService {
   const { http, scheduler, now } = deps
@@ -109,6 +111,7 @@ export function createPrsService(deps: PrsServiceDeps): PrsService {
       fullLoads: 0,
       mine: [],
       review: [],
+      all: [],
       failure: null,
       loading: null,
       readAll: false,
@@ -177,7 +180,7 @@ export function createPrsService(deps: PrsServiceDeps): PrsService {
     return entry.snapshot
   }
 
-  function compose(org: string, me: string, sets: ReleaseSet[], review: PrSummary[], message?: string): PrSnapshot {
+  function compose(org: string, me: string, sets: ReleaseSet[], review: PrSummary[], all: PrSummary[], message?: string): PrSnapshot {
     const toReview = toReviewOf(review, me)
     const reviewed = reviewedOf(review, me)
     const snapshot: PrSnapshot = {
@@ -187,6 +190,7 @@ export function createPrsService(deps: PrsServiceDeps): PrsService {
       toReview,
       toReviewCount: toReview.length,
       reviewed,
+      all: allActiveOf(all),
       autoComplete: deps.autoComplete(),
       updatedAt: now(),
       stale: false
@@ -237,8 +241,8 @@ export function createPrsService(deps: PrsServiceDeps): PrsService {
       if (kind === 'full') {
         const loaded = await entry.source.full(me, projects, all, signal)
         signal.throwIfAborted()
-        const base = compose(org, me, releaseSets(loaded.mine, now()), loaded.review, offMessage(loaded))
-        Object.assign(entry, { mine: loaded.mine, review: loaded.review, fullAt: now(), restored: false, failure: null })
+        const base = compose(org, me, releaseSets(loaded.mine, now()), loaded.review, loaded.all, offMessage(loaded))
+        Object.assign(entry, { mine: loaded.mine, review: loaded.review, all: loaded.all, fullAt: now(), restored: false, failure: null })
         entry.fullLoads += 1
         deps.counts(org, base.toReviewCount)
         deps.persisted.save(org, 'prs', me, capPrSnapshot(base, VALUE_BUDGET_BYTES))
@@ -249,7 +253,7 @@ export function createPrsService(deps: PrsServiceDeps): PrsService {
       signal.throwIfAborted()
       const toReview = toReviewOf(review, me)
       const reviewed = reviewedOf(review, me)
-      const base = { ...(entry.base ?? compose(org, me, [], [])), me, toReview, toReviewCount: toReview.length, reviewed }
+      const base = { ...(entry.base ?? compose(org, me, [], [], [])), me, toReview, toReviewCount: toReview.length, reviewed }
       entry.review = review
       entry.failure = null
       deps.counts(org, base.toReviewCount)
@@ -402,7 +406,7 @@ export function createPrsService(deps: PrsServiceDeps): PrsService {
     cached(org, key) {
       const entry = entries.get(org)
       if (!entry || entry.restored) return null
-      return [...entry.mine, ...entry.review].find(pr => samePr(pr, key)) ?? null
+      return [...entry.mine, ...entry.review, ...entry.all].find(pr => samePr(pr, key)) ?? null
     },
 
     visibility({ org, visible: shown }) {
@@ -426,18 +430,21 @@ export function createPrsService(deps: PrsServiceDeps): PrsService {
 
 function capPrSnapshot(snapshot: PrSnapshot, budget = POST_BUDGET_BYTES): PrSnapshot {
   const message = joinMessages(snapshot.message, PRS_TRIMMED)
-  const room = budget - byteLength({ ...snapshot, sets: [], toReview: [], reviewed: [], message })
+  const room = budget - byteLength({ ...snapshot, sets: [], toReview: [], reviewed: [], all: [], message })
   const sets = newestThatFit(snapshot.sets, room, newestCreatedAt, MAX_SETS)
   const setBytes = [...sets].reduce((sum, set) => sum + itemBytes(set), 0)
   const toReview = newestThatFit(snapshot.toReview, room - setBytes, pr => pr.createdAt, MAX_TO_REVIEW)
   const toReviewBytes = [...toReview].reduce((sum, pr) => sum + itemBytes(pr), 0)
   const reviewed = newestThatFit(snapshot.reviewed, room - setBytes - toReviewBytes, pr => pr.createdAt, MAX_REVIEWED)
-  if (sets.size === snapshot.sets.length && toReview.size === snapshot.toReview.length && reviewed.size === snapshot.reviewed.length) return snapshot
+  const reviewedBytes = [...reviewed].reduce((sum, pr) => sum + itemBytes(pr), 0)
+  const all = newestThatFit(snapshot.all, room - setBytes - toReviewBytes - reviewedBytes, pr => pr.createdAt, MAX_ALL)
+  if (sets.size === snapshot.sets.length && toReview.size === snapshot.toReview.length && reviewed.size === snapshot.reviewed.length && all.size === snapshot.all.length) return snapshot
   return {
     ...snapshot,
     sets: snapshot.sets.filter(set => sets.has(set)),
     toReview: snapshot.toReview.filter(pr => toReview.has(pr)),
     reviewed: snapshot.reviewed.filter(pr => reviewed.has(pr)),
+    all: snapshot.all.filter(pr => all.has(pr)),
     message
   }
 }
@@ -450,7 +457,7 @@ function isSavedPrs(value: unknown, org: string): value is PrSnapshot {
   return (
     isRecord(value) &&
     value.org === org &&
-    [value.sets, value.toReview, value.reviewed].every(list => Array.isArray(list) && list.every(isRecord)) &&
+    [value.sets, value.toReview, value.reviewed, value.all].every(list => Array.isArray(list) && list.every(isRecord)) &&
     Number.isFinite(value.toReviewCount) &&
     isRecord(value.autoComplete) &&
     Number.isFinite(value.updatedAt)

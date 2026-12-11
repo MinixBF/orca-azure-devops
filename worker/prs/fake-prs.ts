@@ -24,6 +24,8 @@ export const isPrList = (call: AdoCall) => call.method === 'GET' && PR_LIST.test
 export const isMineActive = (call: AdoCall) => isMine(call) && call.query.get('searchCriteria.status') === 'active'
 export const isMineCompleted = (call: AdoCall) => isMine(call) && call.query.get('searchCriteria.status') === 'completed'
 export const isReviewList = (call: AdoCall) => isPrList(call) && call.query.has('searchCriteria.reviewerId')
+export const isAllActive = (call: AdoCall) =>
+  isPrList(call) && !call.query.has('searchCriteria.creatorId') && !call.query.has('searchCriteria.reviewerId') && call.query.get('searchCriteria.status') === 'active'
 export const isOnePr = (call: AdoCall) => call.method === 'GET' && ONE_PR.test(call.path) && known(Number(ONE_PR.exec(call.path)?.[1])) !== undefined
 export const isPrWorkItems = (call: AdoCall) => call.method === 'GET' && PR_WORK_ITEMS.test(call.path)
 export const isEvaluations = (call: AdoCall) => call.method === 'GET' && call.path.endsWith('/_apis/policy/evaluations')
@@ -54,6 +56,7 @@ function isMine(call: AdoCall): boolean {
 
 function listed(call: AdoCall): RawPullRequest[] {
   if (isReviewList(call)) return pullRequests('pull-requests-review')
+  if (isAllActive(call)) return [...pullRequests('pull-requests-mine'), ...pullRequests('pull-requests-review')]
   return pullRequests(isMineCompleted(call) ? 'pull-requests-completed' : 'pull-requests-mine')
 }
 

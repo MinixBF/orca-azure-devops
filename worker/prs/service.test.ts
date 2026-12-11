@@ -518,13 +518,14 @@ test('the snapshot holds release sets, to-review PRs and the saved auto-complete
   assert.deepEqual(search.prs[0].checks, { build: 'succeeded', policies: 'approved' })
   assert.deepEqual(snapshot.toReview.map(pr => pr.prId), [4110])
   assert.deepEqual(snapshot.reviewed.map(pr => pr.prId), [4111])
-  assert.deepEqual({ ...snapshot, sets: [], toReview: [], reviewed: [] }, {
+  assert.deepEqual({ ...snapshot, sets: [], toReview: [], reviewed: [], all: [] }, {
     org: ORG,
     me: ME,
     sets: [],
     toReview: [],
     toReviewCount: 1,
     reviewed: [],
+    all: [],
     autoComplete: AUTO,
     updatedAt: T0,
     stale: false

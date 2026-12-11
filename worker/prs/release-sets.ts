@@ -17,6 +17,19 @@ export function reviewedOf(prs: PrSummary[], me: string): PrSummary[] {
   return prs.filter(pr => isVotedOn(pr, me)).sort(newestPrFirst)
 }
 
+export function allActiveOf(prs: PrSummary[]): PrSummary[] {
+  const seen = new Set<string>()
+  return prs
+    .filter(pr => {
+      if (pr.status !== 'active') return false
+      const key = `${pr.projectId}/${pr.repoId}/${pr.prId}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    .sort(newestPrFirst)
+}
+
 function isRelevant(pr: PrSummary, now: number): boolean {
   if (pr.status === 'active') return true
   return pr.status === 'completed' && pr.closedAt !== null && pr.closedAt >= now - COMPLETED_WINDOW_MS

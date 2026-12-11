@@ -15,17 +15,19 @@ import { foldActions, ScopePickers, Segmented, TabToolbar, type ToolAction } fro
 import { ReleaseSetCard } from './release-set'
 import { ReviewView } from './review/review-view'
 import { openReview, showReview } from './review/state'
-import { myVoteOn, needsYou, prPlace, setPlaces } from './rows'
+import { myVoteOn, needsYou, prPlace, setPlaces, statusChip } from './rows'
 import { load, notice, refresh, refreshing, retryLoad, snapshot } from './state'
 
 const MAX_SETS = 30
 const MAX_ROWS = 150
 const MAX_TO_REVIEW = 50
 const MAX_REVIEWED = 50
+const MAX_ALL = 50
 
 const prPlaces = (pr: PrSummary): Place[] => [prPlace(pr)]
 
 const toReviewLabel = ([first]: readonly PrSummary[]): string => cutLabel(`To review in ${first.projectName} · ${first.repoName}`)
+const allListLabel = ([first]: readonly PrSummary[]): string => cutLabel(`Open pull requests in ${first.projectName} · ${first.repoName}`)
 
 interface View {
   org: string
@@ -129,6 +131,42 @@ function ToReview({ org, current, choices }: View): OrcaNode {
   )
 }
 
+function allDescription(pr: PrSummary): string {
+  const status = statusChip(pr)
+  const parts = [`!${pr.prId}`, pr.createdBy.name, `${pr.source} → ${pr.target}`, status?.text ?? null].filter(part => part !== null)
+  return cutLabel(parts.join(' · '))
+}
+
+function All({ org, current, choices }: View): OrcaNode {
+  const list = inScope(current.all ?? [], prPlaces, choices.scope)
+  if (list.length === 0) {
+    return <ScopedEmpty choices={choices} title="No open pull requests" description="Active pull requests in this organization's code projects show up here." />
+  }
+  const shown = list.slice(0, MAX_ALL)
+  const layout: Layout<PrSummary> = {
+    prefix: 'all',
+    count: items => counted(items.length, 'pull request', 'pull requests'),
+    hint: () => undefined,
+    draw: items => (
+      <List label={allListLabel(items)}>
+        {items.map(pr => (
+          <ListItem key={pr.prId} title={cutLabel(pr.title)} description={allDescription(pr)} onPress={() => showReview(org, pr)} />
+        ))}
+      </List>
+    )
+  }
+  return (
+    <Stack gap="sm">
+      <Groups org={org} tab="prs" grouped={groupByPlace(shown, prPlaces)} layout={layout} />
+      {list.length > shown.length ? (
+        <Text size="sm" muted>
+          {`Showing ${shown.length} of ${list.length} pull requests.`}
+        </Text>
+      ) : null}
+    </Stack>
+  )
+}
+
 function reviewLabel({ current, choices }: View): string {
   if (current.toReviewCount === 0) return 'To review'
   if (choices.scope.project === null) return `To review · ${current.toReviewCount}`
@@ -152,7 +190,8 @@ function Toolbar({ view, shown }: { view: View; shown: PrsView }): OrcaNode {
             value={shown}
             options={[
               { value: 'mine', label: 'Mine' },
-              { value: 'review', label: reviewLabel(view) }
+              { value: 'review', label: reviewLabel(view) },
+              { value: 'all', label: 'All' }
             ]}
             onChange={next => choosePrsView(org, next)}
           />
@@ -166,7 +205,7 @@ function Toolbar({ view, shown }: { view: View; shown: PrsView }): OrcaNode {
   )
 }
 
-const everyPr = (current: PrSnapshot): PrSummary[] => [...current.sets.flatMap(set => set.prs), ...current.toReview, ...current.reviewed]
+const everyPr = (current: PrSnapshot): PrSummary[] => [...current.sets.flatMap(set => set.prs), ...current.toReview, ...current.reviewed, ...(current.all ?? [])]
 
 export function PrsTab({ org }: { org: OrgStatus }): OrcaNode {
   const shown = shareView('prs')
@@ -189,7 +228,7 @@ export function PrsTab({ org }: { org: OrgStatus }): OrcaNode {
     <Stack gap="md">
       <Toolbar view={view} shown={prsView} />
       {failure ? <Callout tone="danger">{failure}</Callout> : null}
-      {prsView === 'mine' ? <Mine {...view} /> : <ToReview {...view} />}
+      {prsView === 'mine' ? <Mine {...view} /> : prsView === 'review' ? <ToReview {...view} /> : <All {...view} />}
     </Stack>
   )
 }

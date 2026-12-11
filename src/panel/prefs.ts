@@ -2,7 +2,7 @@ import { atom, update, type Atom } from 'orca'
 import type { BoardsTarget } from '../shared/types'
 import type { Scope } from './grouping'
 
-export type PrsView = 'mine' | 'review'
+export type PrsView = 'mine' | 'review' | 'all'
 export type WorkView = 'columns' | 'lanes'
 
 const REMEMBERED = { persist: 'plugin', version: 1 } as const
@@ -24,7 +24,8 @@ export function scopeIn(all: Record<string, Partial<Scope>>, org: string): Scope
 }
 
 export function prsViewIn(all: Record<string, unknown> | null | undefined, org: string): PrsView {
-  return entryIn(all, org).view === 'review' ? 'review' : 'mine'
+  const view = entryIn(all, org).view
+  return view === 'review' || view === 'all' ? view : 'mine'
 }
 
 export function choosePrsView(org: string, view: PrsView): void {

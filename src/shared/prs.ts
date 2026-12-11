@@ -69,6 +69,7 @@ export interface PrSnapshot {
   toReview: PrSummary[]
   toReviewCount: number
   reviewed: PrSummary[]
+  all: PrSummary[]
   autoComplete: AutoCompleteOptions
   updatedAt: number
   stale: boolean

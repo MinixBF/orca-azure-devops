@@ -16,6 +16,7 @@ const IN_FLIGHT = 4
 const MINE_TOP = 100
 const COMPLETED_TOP = 50
 const REVIEW_TOP = 100
+const ALL_TOP = 100
 const COMPLETED_EVERY_MS = 5 * MINUTE
 const ENRICHMENT_OFF_MS = 10 * MINUTE
 
@@ -26,6 +27,7 @@ export type ThreadRead = { threads: RawThread[] } | { unreadable: 'gone' | 'forb
 export interface FullLoad {
   mine: PrSummary[]
   review: PrSummary[]
+  all: PrSummary[]
   off: Record<Enrichment, boolean>
 }
 
@@ -38,7 +40,7 @@ export interface PrSource {
 
 type PrTables = Pick<OrgEntities, 'prs' | 'prChecks' | 'prWorkItems'>
 type Listed = PrSummary & { record: PrRecord }
-type List = 'mine' | 'completed' | 'review'
+type List = 'mine' | 'completed' | 'review' | 'all'
 type Kept = Partial<Record<List, Listed[]>> & { completedAt?: number }
 
 export function createPrSource(http: AdoHttp, org: string, now: () => number, tables: PrTables, longestTickMs: number): PrSource {
@@ -74,6 +76,7 @@ export function createPrSource(http: AdoHttp, org: string, now: () => number, ta
   function criteriaOf(me: string, entry: Kept, list: List): PrCriteria | null {
     if (list === 'mine') return activeOf(me)
     if (list === 'review') return reviewerOf(me)
+    if (list === 'all') return allActive()
     if (entry.completedAt !== undefined && now() - entry.completedAt < COMPLETED_EVERY_MS) return null
     return { creatorId: me, status: 'completed', closedSince: now() - COMPLETED_WINDOW_MS, top: COMPLETED_TOP }
   }
@@ -120,10 +123,11 @@ export function createPrSource(http: AdoHttp, org: string, now: () => number, ta
   return {
     async full(me, projects, all, signal) {
       const scoped = withSignal(http, signal)
-      const held = await listsOf(scoped, me, projects, all, ['mine', 'completed', 'review'])
+      const held = await listsOf(scoped, me, projects, all, ['mine', 'completed', 'review', 'all'])
       const mine = await mapLimit(held.flatMap(entry => [...(entry.mine ?? []), ...(entry.completed ?? [])]), IN_FLIGHT, pr => enrich(scoped, pr))
       const review = held.flatMap(entry => entry.review ?? []).map(summaryOf)
-      return { mine, review, off: { workItems: now() < offUntil.workItems, checks: now() < offUntil.checks } }
+      const allPrs = held.flatMap(entry => entry.all ?? []).map(summaryOf)
+      return { mine, review, all: allPrs, off: { workItems: now() < offUntil.workItems, checks: now() < offUntil.checks } }
     },
 
     async reviews(me, projects, all, signal) {
@@ -163,8 +167,12 @@ function reviewerOf(me: string): PrCriteria {
   return { reviewerId: me, status: 'active', top: REVIEW_TOP }
 }
 
+function allActive(): PrCriteria {
+  return { status: 'active', top: ALL_TOP }
+}
+
 function found(entry: Kept): boolean {
-  return [entry.mine, entry.completed, entry.review].some(list => (list?.length ?? 0) > 0)
+  return [entry.mine, entry.completed, entry.review, entry.all].some(list => (list?.length ?? 0) > 0)
 }
 
 function summaryOf({ record: _, ...pr }: Listed): PrSummary {
